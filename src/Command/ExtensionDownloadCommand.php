@@ -12,12 +12,21 @@ use Civi\Cv\Util\VerboseApi;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 
 class ExtensionDownloadCommand extends CvCommand {
 
   use ExtensionTrait;
+
+  /**
+   * Remote version strings discovered by parseDownloads(), keyed by extension key.
+   * NULL indicates no remote version metadata is available (e.g. explicit key@zip URL).
+   *
+   * @var array<string, string|null>
+   */
+  protected $downloadRemoteVersions = [];
 
   /**
    * @param string|null $name
@@ -37,6 +46,7 @@ class ExtensionDownloadCommand extends CvCommand {
       ->addOption('force', 'f', InputOption::VALUE_NONE, 'If an extension already exists, download it anyway.')
       ->addOption('to', NULL, InputOption::VALUE_OPTIONAL, 'Download to a specific directory (absolute path).')
       ->addOption('keep', 'k', InputOption::VALUE_NONE, 'If an extension already exists, keep it.')
+      ->addOption('upgrade', 'u', InputOption::VALUE_NONE, 'If an extension already exists, download it only if a newer version is available.')
       ->addOption('dry-run', NULL, InputOption::VALUE_NONE, 'Preview the list of tasks')
       ->addOption('step', NULL, InputOption::VALUE_NONE, 'Run the tasks in steps, pausing before each step')
       ->addArgument('key-or-name', InputArgument::IS_ARRAY, 'One or more extensions to enable. Identify the extension by full key ("org.example.foobar") or short name ("foobar"). Optionally append a URL.')
@@ -46,6 +56,7 @@ Examples:
   cv ext:download org.example.foobar
   cv dl foobar
   cv dl --dev foobar
+  cv dl -n --upgrade --refresh foobar
   cv dl -b "@https://example.org/files/foobar/info.xml" --to="$PWD/myext"
 
 The extension can be specified using any of the following:
@@ -70,6 +81,17 @@ Note:
   }
 
   protected function initialize(InputInterface $input, OutputInterface $output) {
+    if ($input->hasOption('upgrade') && $input->getOption('upgrade')) {
+      if ($input->getOption('force') || $input->getOption('keep')) {
+        throw new \LogicException("The --upgrade option cannot be combined with --force or --keep.");
+      }
+      if ($input->getOption('bare')) {
+        throw new \LogicException("The --upgrade option cannot be combined with --bare.");
+      }
+      if ($input->getOption('to')) {
+        throw new \LogicException("The --upgrade option cannot be combined with --to.");
+      }
+    }
     if ($input->hasOption('bare') && $input->getOption('bare')) {
       $input->setOption('level', 'none');
       $input->setOption('no-install', TRUE);
@@ -208,6 +230,32 @@ Note:
       throw new \RuntimeException('Queued downloader does not currently support --to');
     }
 
+    $actions = [];
+    foreach ($requestedDownloads as $key => $url) {
+      $action = $this->pickAction(Cv::input(), Cv::output(), $key);
+      switch ($action) {
+        case 'download':
+        case 'install':
+          $actions[] = ['action' => $action, 'key' => $key, 'url' => $url];
+          break;
+
+        case 'abort':
+          Cv::output()->writeln("<error>Aborted</error>");
+          return 1;
+
+        case 'skip':
+          Cv::output()->writeln("<comment>Skipped extension \"$key\".</comment>");
+          break;
+
+        default:
+          throw new \RuntimeException("Unrecognized action: $action");
+      }
+    }
+
+    if (empty($actions)) {
+      return 0;
+    }
+
     $queueSpec = $this->createQueueSpec();
     $newQueueSpec = array_merge($queueSpec, ['reset' => TRUE]);
     $reloadQueueSpec = array_merge($queueSpec, ['reset' => FALSE]);
@@ -245,27 +293,12 @@ Note:
       }
     };
 
-    foreach ($requestedDownloads as $key => $url) {
-      $action = $this->pickAction(Cv::input(), Cv::output(), $key);
-      switch ($action) {
-        case 'download':
-          $updateBatch('addDownloads', [$key => $url]);
-          break;
-
-        case 'install':
-          $updateBatch('addEnable', [$key]);
-          break;
-
-        case 'abort':
-          Cv::output()->writeln("<error>Aborted</error>");
-          return 1;
-
-        case 'skip':
-          Cv::output()->writeln("<comment>Skipped extension \"$key\".</comment>");
-          break;
-
-        default:
-          throw new \RuntimeException("Unrecognized action: $action");
+    foreach ($actions as $item) {
+      if ($item['action'] === 'download') {
+        $updateBatch('addDownloads', [$item['key'] => $item['url']]);
+      }
+      elseif ($item['action'] === 'install') {
+        $updateBatch('addEnable', [$item['key']]);
       }
     }
 
@@ -336,6 +369,7 @@ Note:
     $downloads = array();
     // Array(string $message).
     $errors = array();
+    $this->downloadRemoteVersions = [];
 
     $remoteInfos = NULL;
     $shortMap = NULL;
@@ -347,6 +381,7 @@ Note:
     foreach ($input->getArgument('key-or-name') as $keyOrName) {
       $origExpr = $keyOrName;
       $url = NULL;
+      $remoteVersion = NULL;
       if (strpos($keyOrName, '@') !== FALSE) {
         [$keyOrName, $url] = explode('@', $keyOrName, 2);
       }
@@ -364,6 +399,10 @@ Note:
         $xml = simplexml_load_string($xmlString);
         $keyOrName = (string) $xml->attributes()->key;
         $url = (string) $xml->downloadUrl;
+        $xmlVersion = trim((string) $xml->version);
+        if ($xmlVersion !== '') {
+          $remoteVersion = $xmlVersion;
+        }
         if (!$keyOrName || !$url) {
           $errors[] = "The specified XML file is missing the key and/or downloadUrl ($origExpr).";
           continue;
@@ -394,6 +433,9 @@ Note:
         if (!empty($remoteInfos[$keyOrName]->downloadUrl)) {
           $url = $remoteInfos[$keyOrName]->downloadUrl;
         }
+        if (!empty($remoteInfos[$keyOrName]->version)) {
+          $remoteVersion = (string) $remoteInfos[$keyOrName]->version;
+        }
       }
 
       if (empty($url)) {
@@ -404,6 +446,7 @@ Note:
       }
 
       $downloads[$keyOrName] = $url;
+      $this->downloadRemoteVersions[$keyOrName] = $remoteVersion;
     }
     return array($downloads, $errors);
   }
@@ -417,7 +460,7 @@ Note:
    * @param string $key
    *   Ex: 'org.civicrm.shoreditch'.
    * @return string
-   *   Ex: 'download', 'install', 'abort'.
+   *   Ex: 'download', 'install', 'skip', 'abort'.
    */
   protected function pickAction(
     InputInterface $input,
@@ -428,9 +471,26 @@ Note:
       $exists = file_exists($input->getOption('to'));
     }
     elseif ($this->isBooted()) {
-      $existingExts = \CRM_Extension_System::singleton()
-        ->getFullContainer()->getKeys();
+      $sys = \CRM_Extension_System::singleton();
+      $container = $sys->getFullContainer();
+      $existingExts = $container->getKeys();
       $exists = in_array($key, $existingExts);
+      if ($exists) {
+        try {
+          $localPath = $container->getPath($key);
+        }
+        catch (\CRM_Extension_Exception_MissingException $e) {
+          $localPath = NULL;
+        }
+        if (empty($localPath) || !file_exists($localPath . DIRECTORY_SEPARATOR . \CRM_Extension_Info::FILENAME)) {
+          // Local extension cache is stale (the directory was removed from disk).
+          // Refresh local caches so pickAction() and downstream queue tasks
+          // (e.g. swap/replace) observe the actual filesystem state.
+          $sys->getManager()->refresh();
+          $existingExts = $container->getKeys();
+          $exists = in_array($key, $existingExts);
+        }
+      }
     }
     else {
       throw new \RuntimeException("In --bare mode, you must specify the target path with --to.");
@@ -445,6 +505,21 @@ Note:
     }
     elseif ($input->getOption('force')) {
       return 'download';
+    }
+    elseif ($input->getOption('upgrade')) {
+      $sys = \CRM_Extension_System::singleton();
+      $mapper = $sys->getMapper();
+      $localInfo = $mapper->keyToInfo($key);
+      $localPath = $mapper->keyToBasePath($key);
+      $remoteVersion = $this->downloadRemoteVersions[$key] ?? NULL;
+      $upgradeStatus = $this->getUpgradeStatusByVersion(
+        $localInfo ? ($localInfo->version ?? NULL) : NULL,
+        $remoteVersion,
+        $localPath
+      );
+      $statuses = $sys->getManager()->getStatuses();
+      $isInstalled = (($statuses[$key] ?? NULL) === \CRM_Extension_Manager::STATUS_INSTALLED);
+      return $this->resolveUpgradeAction($key, $upgradeStatus, $isInstalled, (bool) $input->getOption('no-install'), $output);
     }
     else {
       $helper = $this->getHelper('question');
@@ -468,6 +543,40 @@ Note:
         default:
           return 'abort';
       }
+    }
+  }
+
+  /**
+   * Decide the action for an existing local extension when --upgrade is enabled.
+   *
+   * @param string $key
+   * @param string $upgradeStatus
+   *   One of '', 'unknown', 'current', 'manual', 'available'.
+   * @param bool $isInstalled
+   * @param bool $noInstall
+   * @param \Symfony\Component\Console\Output\OutputInterface $output
+   * @return string
+   *   One of 'download', 'install', 'skip'.
+   */
+  protected function resolveUpgradeAction(string $key, string $upgradeStatus, bool $isInstalled, bool $noInstall, OutputInterface $output): string {
+    $errOutput = ($output instanceof ConsoleOutputInterface) ? $output->getErrorOutput() : $output;
+
+    switch ($upgradeStatus) {
+      case 'available':
+        return 'download';
+
+      case 'current':
+        return ($noInstall || $isInstalled) ? 'skip' : 'install';
+
+      case 'manual':
+        $errOutput->writeln("<comment>Cannot automatically upgrade extension \"$key\" because it is outside the default extension directory; skipping.</comment>");
+        return 'skip';
+
+      case 'unknown':
+      case '':
+      default:
+        $errOutput->writeln("<comment>Cannot determine upgrade status for extension \"$key\" (missing version metadata); skipping.</comment>");
+        return 'skip';
     }
   }
 
