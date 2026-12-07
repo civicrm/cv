@@ -471,9 +471,26 @@ Note:
       $exists = file_exists($input->getOption('to'));
     }
     elseif ($this->isBooted()) {
-      $existingExts = \CRM_Extension_System::singleton()
-        ->getFullContainer()->getKeys();
+      $sys = \CRM_Extension_System::singleton();
+      $container = $sys->getFullContainer();
+      $existingExts = $container->getKeys();
       $exists = in_array($key, $existingExts);
+      if ($exists) {
+        try {
+          $localPath = $container->getPath($key);
+        }
+        catch (\CRM_Extension_Exception_MissingException $e) {
+          $localPath = NULL;
+        }
+        if (empty($localPath) || !file_exists($localPath . DIRECTORY_SEPARATOR . \CRM_Extension_Info::FILENAME)) {
+          // Local extension cache is stale (the directory was removed from disk).
+          // Refresh local caches so pickAction() and downstream queue tasks
+          // (e.g. swap/replace) observe the actual filesystem state.
+          $sys->getManager()->refresh();
+          $existingExts = $container->getKeys();
+          $exists = in_array($key, $existingExts);
+        }
+      }
     }
     else {
       throw new \RuntimeException("In --bare mode, you must specify the target path with --to.");
