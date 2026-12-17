@@ -213,7 +213,7 @@ Examples:
     }
 
     // Why is dropTriggers() hard-coded? Can't we just enqueue this as part of buildQueue()?
-    if ($isFirstTry) {
+    if ($isFirstTry && static::shouldDropTriggers($upgrade, $dbVer)) {
       $output->writeln("<info>Dropping SQL triggers...</info>", $this->niceVerbosity);
       if (!$input->getOption('dry-run')) {
         \CRM_Core_DAO::dropTriggers();
@@ -338,6 +338,37 @@ Examples:
       // Sanity check -- only SQL queues are resuamble.
       throw new \RuntimeException("Error: \"cv upgrade\" only supports SQL-based queues.");
     }
+  }
+
+  /**
+   * Determine whether SQL triggers should be dropped before running the
+   * upgrade queue.
+   *
+   * Triggers only need to be dropped upfront when there are incremental
+   * SQL/PHP revisions to execute (which may alter table schemas or run bulk
+   * updates). Point/patch releases with no incremental revisions still run
+   * `doRebuild()` -> `triggerRebuild()` at the end of the queue.
+   *
+   * @param object $upgrade
+   *   Instance of \CRM_Upgrade_Form.
+   * @param string $dbVer
+   *   Current database version.
+   *
+   * @return bool
+   */
+  public static function shouldDropTriggers(object $upgrade, string $dbVer): bool {
+    if (is_callable([$upgrade, 'hasIncrementalRevisions'])) {
+      return (bool) $upgrade->hasIncrementalRevisions($dbVer);
+    }
+    if (is_callable([$upgrade, 'getRevisionSequence'])) {
+      foreach ($upgrade->getRevisionSequence() as $rev) {
+        if (version_compare($dbVer, $rev, '<')) {
+          return TRUE;
+        }
+      }
+      return FALSE;
+    }
+    return TRUE;
   }
 
 }
