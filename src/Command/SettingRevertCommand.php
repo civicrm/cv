@@ -8,6 +8,7 @@ use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Question\ConfirmationQuestion;
 
 class SettingRevertCommand extends CvCommand {
 
@@ -33,18 +34,21 @@ class SettingRevertCommand extends CvCommand {
         'defaultColumns' => 'scope,key,value,layer',
       ])
       ->addOption('dry-run', 'N', InputOption::VALUE_NONE, 'Preview the API call. Do not execute.')
+      ->addOption('all', NULL, InputOption::VALUE_NONE, 'Revert all settings in the scope (required for non-interactive use without a name filter)')
       ->addOption('scope', NULL, InputOption::VALUE_REQUIRED, 'Domain to configure', 'domain')
       ->addArgument('name', InputArgument::OPTIONAL | InputArgument::IS_ARRAY, 'An setting name or regex')
       ->setHelp("Revert CiviCRM settings
 
 {$C}Name Filter{$_C}
 
-    By default, display all settings. You may optionally lookup specific settings by name
-    or by regular expression.
+    Revert specific settings by name or by regular expression. Reverting
+    every setting in the scope requires confirmation (or \"--all\" for
+    non-interactive use); \"--dry-run\" previews without reverting.
 
     {$C}cv setting:revert {$_C}{$I}mailerJobSize{$_I}                    (specific settings)
     {$C}cv setting:revert {$_C}{$I}mailerJobSize mailerJobsMax{$_I}      (specific settings)
     {$C}cv setting:revert /{$_C}{$I}mail{$_I}{$C}/{$_C}                           (any settings that involve \"mail\")
+    {$C}cv setting:revert --all {$_C}                                      (all settings in the scope)
 
 {$C}Setting Scope{$_C}
 
@@ -64,7 +68,30 @@ class SettingRevertCommand extends CvCommand {
     $hasExplicit = method_exists(SettingsBag::class, 'hasExplicit') /* v6.4 */ ? 'hasExplicit' : 'hasExplict';
     $errorOutput = is_callable([$output, 'getErrorOutput']) ? $output->getErrorOutput() : $output;
 
-    $filter = $this->createSettingFilter($input->getArgument('name'));
+    $names = $input->getArgument('name');
+
+    if ($input->getOption('all') && !empty($names)) {
+      $errorOutput->writeln('<error>The "--all" option cannot be combined with setting names.</error>');
+      return 1;
+    }
+
+    // Without a name filter this would revert every setting in the scope,
+    // which is easy to trigger by accident (e.g. pressing enter too early).
+    // Require an explicit "--all" or an interactive confirmation, except
+    // for a dry run which does not change anything.
+    if (empty($names) && !$input->getOption('all') && !$input->getOption('dry-run')) {
+      $helper = $this->getHelper('question');
+      $question = new ConfirmationQuestion(sprintf(
+        '<comment>Revert ALL settings in scope "%s" to their defaults?</comment> (y/N) ',
+        $input->getOption('scope')
+      ), FALSE);
+      if (!$helper->ask($input, $output, $question)) {
+        $errorOutput->writeln('<comment>Aborted. Specify setting names, use "--dry-run" to preview, or pass "--all" to revert every setting.</comment>');
+        return 1;
+      }
+    }
+
+    $filter = $this->createSettingFilter($names);
 
     $result = [];
     foreach ($this->findSettings($input->getOption('scope')) as $settingScope => $settingBag) {
