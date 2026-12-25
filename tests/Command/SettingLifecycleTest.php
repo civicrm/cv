@@ -87,6 +87,25 @@ class SettingLifecycleTest extends \Civi\Cv\CivilTestCase {
     $this->assertDoesNotMatchRegularExpression('/dummy_obj/', $this->cvOk('vget /dummy/'));
   }
 
+  public function testRevertAllRequiresConfirmation() {
+    $this->cvOk('vset dummy_guard=123');
+
+    // Without a name filter (and without a TTY to confirm on), reverting
+    // everything must abort instead of resetting all settings.
+    $aborted = $this->cvFail('vdel');
+    $this->assertMatchesRegularExpression('/Aborted/', $aborted);
+    $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
+
+    // A dry run may preview all settings, but must not revert them.
+    $this->cvOk('vdel --dry-run');
+    $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
+
+    // "--all" is explicit, so it cannot be combined with names.
+    $this->assertMatchesRegularExpression('/cannot be combined/', $this->cvFail('vdel --all dummy_guard'));
+
+    $this->cvOk('vdel dummy_guard');
+  }
+
   protected function assertTableHasRow($expectRow, $actualTable) {
     $vr = '\s*\|\s*';
     $regex = '/' . $vr . implode($vr, $expectRow) . $vr . '/';
