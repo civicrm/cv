@@ -80,12 +80,27 @@ class SettingRevertCommand extends CvCommand {
     // Require an explicit "--all" or an interactive confirmation, except
     // for a dry run which does not change anything.
     if (empty($names) && !$input->getOption('all') && !$input->getOption('dry-run')) {
-      $helper = $this->getHelper('question');
-      $question = new ConfirmationQuestion(sprintf(
-        '<comment>Revert ALL settings in scope "%s" to their defaults?</comment> (y/N) ',
-        $input->getOption('scope')
-      ), FALSE);
-      if (!$helper->ask($input, $output, $question)) {
+      // Only prompt on a real terminal. In non-interactive runs (scripts,
+      // tests, pipes) stdin may be EOF or carry unrelated data, and the
+      // question helper's behaviour then varies by environment -- abort
+      // deterministically instead of relying on it.
+      $isTty = defined('STDIN') && function_exists('stream_isatty') && stream_isatty(STDIN);
+      $confirmed = FALSE;
+      if ($input->isInteractive() && $isTty) {
+        $helper = $this->getHelper('question');
+        $question = new ConfirmationQuestion(sprintf(
+          '<comment>Revert ALL settings in scope "%s" to their defaults?</comment> (y/N) ',
+          $input->getOption('scope')
+        ), FALSE);
+        try {
+          $confirmed = $helper->ask($input, $output, $question);
+        }
+        catch (\RuntimeException $e) {
+          // EOF / Ctrl-D at the prompt.
+          $confirmed = FALSE;
+        }
+      }
+      if (!$confirmed) {
         $errorOutput->writeln('<comment>Aborted. Specify setting names, use "--dry-run" to preview, or pass "--all" to revert every setting.</comment>');
         return 1;
       }

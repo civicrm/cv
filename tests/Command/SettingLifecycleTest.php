@@ -90,9 +90,9 @@ class SettingLifecycleTest extends \Civi\Cv\CivilTestCase {
   public function testRevertAllRequiresConfirmation() {
     $this->cvOk('vset dummy_guard=123');
 
-    // Without a name filter (and without a TTY to confirm on), reverting
+    // Without a name filter, in non-interactive mode, reverting
     // everything must abort instead of resetting all settings.
-    $aborted = $this->cvFail('vdel');
+    $aborted = $this->cvFail('vdel --no-interaction');
     $this->assertMatchesRegularExpression('/Aborted/', $aborted);
     $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
 
