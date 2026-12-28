@@ -55,7 +55,7 @@ NOTE: If you use `--login` and do not have `authx`, then it prompts about
 
     if ($data) {
       // TODO: Headers should be case-insensitive.
-      $headers['Content-Length'] = strlen($data);
+      $headers['Content-Length'] = (string) strlen($data);
       $headers['Content-Type'] = ($headers['Content-Type'] ?? 'application/x-www-form-urlencoded');
     }
     if (empty($method)) {
