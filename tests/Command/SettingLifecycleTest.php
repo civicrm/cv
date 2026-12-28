@@ -96,8 +96,11 @@ class SettingLifecycleTest extends \Civi\Cv\CivilTestCase {
     $this->assertMatchesRegularExpression('/Aborted/', $aborted);
     $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
 
-    // A dry run may preview all settings, but must not revert them.
-    $this->cvOk('vdel --dry-run');
+    // A dry run may preview settings, but must not revert them. Scope it
+    // to the dummy setting: previewing *every* setting also exercises the
+    // decoding of every registered setting, which is unrelated to this
+    // guard and varies between CiviCRM versions.
+    $this->cvOk('vdel --dry-run /^dummy_guard/');
     $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
 
     // "--all" is explicit, so it cannot be combined with names.
