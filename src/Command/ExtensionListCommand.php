@@ -238,32 +238,6 @@ Note:
     }
   }
 
-  protected function getUpgradeStatus(?\CRM_Extension_Info $localInfo, ?\CRM_Extension_Info $remoteInfo, ?string $localPath): string {
-    if (empty($localInfo) || empty($remoteInfo)) {
-      return '';
-    }
-
-    if (empty($localInfo->version) || empty($remoteInfo->version)) {
-      return 'unknown';
-    }
-
-    if (version_compare($localInfo->version, $remoteInfo->version, '>=')) {
-      return 'current';
-    }
-
-    $sys = \CRM_Extension_System::singleton();
-    if (!\CRM_Utils_File::isChildPath($sys->getDefaultContainer()->getBaseDir(), $localPath)) {
-      // Only try to manage upgrades within the default container.
-      // Don't encourage folks to have split-paths.
-      return 'manual';
-    }
-    else {
-      return 'available';
-    }
-
-    // return version_compare($localInfo->version, $remoteInfo->version, '>=') ? 'current' : 'available';
-  }
-
   protected function getPath(\CRM_Extension_Container_Interface $c, string $key): ?string {
     try {
       return $c->getPath($key);

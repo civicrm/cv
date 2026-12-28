@@ -116,6 +116,73 @@ class ExtensionLifecycleTest extends \Civi\Cv\CivilTestCase {
   }
 
   /**
+   * Download, skip-if-current, re-enable, and upgrade an extension with --upgrade.
+   */
+  public function testDownloadWithUpgrade() {
+    $p = Process::runOk($this->cv("ev 'return [CIVICRM_UF, CRM_Utils_System::version()];'"));
+    $envCheck = json_decode($p->getOutput(), 1);
+    if ($envCheck[0] === 'WordPress' && version_compare($envCheck[1], '5.52.alpha1', '<')) {
+      $this->markTestSkipped('Not supported on wp-demo with v5.51');
+    }
+
+    // Start without org.example.cvtest installed.
+    $this->assertEquals(NULL, $this->getCvTestPath(), 'org.example.cvtest should not yet exist in the test build');
+    Process::runFail($this->cvTestEnabled());
+
+    $origXml = file_get_contents(dirname(__DIR__) . '/fixtures/org.example.cvtest/info.xml');
+    $manifestV1 = $this->tmpDir . DIRECTORY_SEPARATOR . 'cvtest-v1.xml';
+    $xmlV1 = simplexml_load_string($origXml);
+    $xmlV1->addChild('downloadUrl', self::EXAMPLE_DOWNLOAD_URL);
+    file_put_contents($manifestV1, $xmlV1->saveXML());
+
+    $manifestV2 = $this->tmpDir . DIRECTORY_SEPARATOR . 'cvtest-v2.xml';
+    $xmlV2 = simplexml_load_string($origXml);
+    $xmlV2->version = '2.0';
+    $xmlV2->addChild('downloadUrl', self::EXAMPLE_DOWNLOAD_URL);
+    file_put_contents($manifestV2, $xmlV2->saveXML());
+
+    $argV1 = escapeshellarg('@' . $manifestV1);
+    $argV2 = escapeshellarg('@' . $manifestV2);
+
+    // 1. Missing locally -> downloads and installs v1.0.
+    Process::runOk($this->cv("ext:download -n --upgrade $argV1"));
+    $p = Process::runOk($this->cvTestEnabled());
+    $result = json_decode($p->getOutput(), 1);
+    $this->assertEquals('yes', $result['why']);
+
+    // 2. Already installed and up to date (v1.0 >= v1.0) -> skips cleanly.
+    $p = Process::runOk($this->cv("ext:download -n --upgrade $argV1"));
+    $this->assertMatchesRegularExpression('/Skipped extension "org\.example\.cvtest"/', $p->getOutput());
+
+    // 3. Disabled but current on disk -> re-enables without re-downloading.
+    Process::runOk($this->cv("ext:disable cvtest"));
+    Process::runFail($this->cvTestEnabled());
+    Process::runOk($this->cv("ext:download -n --upgrade $argV1"));
+    $p = Process::runOk($this->cvTestEnabled());
+    $result = json_decode($p->getOutput(), 1);
+    $this->assertEquals('yes', $result['why']);
+
+    // 4. Newer version available (v2.0 > v1.0) -> queues download instead of skipping.
+    $p = Process::runOk($this->cv("ext:download -n --upgrade --dry-run $argV2"));
+    $this->assertDoesNotMatchRegularExpression('/Skipped extension "org\.example\.cvtest"/', $p->getOutput());
+
+    // 5. Explicit key@zip URL (no remote version metadata) -> skips with warning.
+    $explicitArg = escapeshellarg('org.example.cvtest@' . self::EXAMPLE_DOWNLOAD_URL);
+    $p = Process::runOk($this->cv("ext:download -n --upgrade $explicitArg"));
+    $this->assertMatchesRegularExpression('/Skipped extension "org\.example\.cvtest"/', $p->getOutput());
+
+    // 6. Conflicting options fail cleanly.
+    Process::runFail($this->cv("ext:download -n --upgrade --force $argV1"));
+    Process::runFail($this->cv("ext:download -n --upgrade --keep $argV1"));
+
+    // Cleanup.
+    Process::runOk($this->cv("ext:disable cvtest"));
+    Process::runFail($this->cvTestEnabled());
+    Process::runOk($this->cv("ext:uninstall cvtest"));
+    Process::runFail($this->cvTestEnabled());
+  }
+
+  /**
    * Run a DB upgrade.
    *
    * We don't have any way to ensure that every extension runs a

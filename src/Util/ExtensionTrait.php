@@ -90,4 +90,59 @@ trait ExtensionTrait {
     return $map;
   }
 
+  /**
+   * Determine the upgrade status of a local extension compared to a remote version.
+   *
+   * @param \CRM_Extension_Info|null $localInfo
+   * @param \CRM_Extension_Info|null $remoteInfo
+   * @param string|null $localPath
+   * @return string
+   *   One of '', 'unknown', 'current', 'manual', 'available'.
+   */
+  protected function getUpgradeStatus(?\CRM_Extension_Info $localInfo, ?\CRM_Extension_Info $remoteInfo, ?string $localPath): string {
+    if (empty($localInfo) || empty($remoteInfo)) {
+      return '';
+    }
+
+    return $this->getUpgradeStatusByVersion($localInfo->version ?? NULL, $remoteInfo->version ?? NULL, $localPath);
+  }
+
+  /**
+   * Determine the upgrade status given local/remote version strings and local path.
+   *
+   * @param string|null $localVersion
+   * @param string|null $remoteVersion
+   * @param string|null $localPath
+   * @return string
+   *   One of 'unknown', 'current', 'manual', 'available'.
+   */
+  protected function getUpgradeStatusByVersion(?string $localVersion, ?string $remoteVersion, ?string $localPath): string {
+    if (empty($localVersion) || empty($remoteVersion)) {
+      return 'unknown';
+    }
+
+    if (version_compare($localVersion, $remoteVersion, '>=')) {
+      return 'current';
+    }
+
+    if (empty($localPath) || !$this->isInDefaultExtensionContainer($localPath)) {
+      // Only try to manage upgrades within the default container.
+      // Don't encourage folks to have split-paths.
+      return 'manual';
+    }
+
+    return 'available';
+  }
+
+  /**
+   * Determine whether a local extension path lies inside the default extension container.
+   *
+   * @param string $localPath
+   * @return bool
+   */
+  protected function isInDefaultExtensionContainer(string $localPath): bool {
+    $sys = \CRM_Extension_System::singleton();
+    return \CRM_Utils_File::isChildPath($sys->getDefaultContainer()->getBaseDir(), $localPath);
+  }
+
 }
