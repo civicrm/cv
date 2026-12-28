@@ -87,6 +87,28 @@ class SettingLifecycleTest extends \Civi\Cv\CivilTestCase {
     $this->assertDoesNotMatchRegularExpression('/dummy_obj/', $this->cvOk('vget /dummy/'));
   }
 
+  public function testRevertAllRequiresConfirmation() {
+    $this->cvOk('vset dummy_guard=123');
+
+    // Without a name filter, in non-interactive mode, reverting
+    // everything must abort instead of resetting all settings.
+    $aborted = $this->cvFail('vdel --no-interaction');
+    $this->assertMatchesRegularExpression('/Aborted/', $aborted);
+    $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
+
+    // A dry run may preview settings, but must not revert them. Scope it
+    // to the dummy setting: previewing *every* setting also exercises the
+    // decoding of every registered setting, which is unrelated to this
+    // guard and varies between CiviCRM versions.
+    $this->cvOk('vdel --dry-run /^dummy_guard/');
+    $this->assertTableHasRow(['domain', 'dummy_guard', 123, 'explicit'], $this->cvOk('vget dummy_guard'));
+
+    // "--all" is explicit, so it cannot be combined with names.
+    $this->assertMatchesRegularExpression('/cannot be combined/', $this->cvFail('vdel --all dummy_guard'));
+
+    $this->cvOk('vdel dummy_guard');
+  }
+
   protected function assertTableHasRow($expectRow, $actualTable) {
     $vr = '\s*\|\s*';
     $regex = '/' . $vr . implode($vr, $expectRow) . $vr . '/';
